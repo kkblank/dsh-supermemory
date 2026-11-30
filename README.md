@@ -266,7 +266,7 @@ surface 区间换掉，本插件的快照可能被一起吞掉。因此每轮 pr
 | `digestMaxInputBytes` | `120000` | 整理请求输入上限 |
 | `digestMaxOutputTokens` | `3000` | 整理输出上限 |
 | `digestProvider` / `digestModel` | 空 | 默认整理模型；面板里选的值优先 |
-| `digestWritableScopes` | `['project']` | 整理可写的分区（v2 硬限制为 `project`） |
+| 自动整理写入范围 | 固定 `project` | 硬编码、不可配置：soul/user/global 永不自动写，只能由用户自己写 |
 | `injectIntoSubagents` | `false` | 子智能体是否带记忆；默认**不带**，需要时显式配 `true` |
 | `compactionRecall` | `true` | 快照被压缩吞掉后的自愈与补偿重写；`false` 只关掉补偿，**快照丢失后的基本自愈仍保留**。**与下面 `projectRecall*` 的按轮预取无关，只是撞名** |
 | `digestConsolidate` | `true` | 整编模式开关：条目数或体积达标后，整理从"追加"升级为"重写整份目标态" |

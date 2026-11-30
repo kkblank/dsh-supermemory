@@ -813,7 +813,8 @@ writeSettings(patch) -> Promise<{ ok:true, settings } | { ok:false, code, messag
   「不要输出 soul/user/global；人格与画像/全局记忆由用户手动维护。」
   （自 §V3.9 起该提示词同时携带记忆条目的事实性守则。）
 - 解析后**只写 project**。`soul`/`user`/`global` 无论模型输出什么都不写。
-  用配置 `digestWritableScopes`（默认 `['project']`）表达，便于将来扩展，但默认只 project。
+  写入范围由 `lib/host/params.js` 的 `resolveWritableScopes` 单一事实来源**硬编码为 `['project']`**，
+  不可配置——长期记忆（soul/user/global）只能由用户经面板或明确的工具调用写入。
 - `RunRecord.counts` 仍保留四个 key，非 project 恒为 0。
 
 **模型选择优先级**（改 `resolveRoute`）：
@@ -853,7 +854,7 @@ writeSettings(patch) -> Promise<{ ok:true, settings } | { ok:false, code, messag
     projects: [{ path, name }],          // 来自 workspaceRegistry.list()
     active: { persona, projectRoot, projectName } | null,   // 当前会话解析结果
     config: { systemPromptMaxBytes, injectMaxBytes, autoDigest, digestEveryTurns,
-              digestPressureRatio, digestWritableScopes, projectDirName, projectFileName },
+              digestPressureRatio, projectDirName, projectFileName },
     digestSettings: { digestProvider, digestModel },
     presetsRoot: personasRoot,
     dshHome
@@ -3326,7 +3327,7 @@ childId = randomUUID()
 
 **背景（既有事实，不是缺陷）**：自动整理只在**主会话**的 `turn/end` 触发，
 `digest.js` 的 `shouldConsider` 明确排除 `parentSession` 与 `origin === 'subagent'`；
-且可写范围被 `HARD_WRITABLE_SCOPES` 硬编码为 `project`。
+且可写范围被 `resolveWritableScopes` 硬编码为 `['project']`（不可配置）。
 所以专家子会话干完活，它那轮产出**不会**被自动沉淀。
 
 **做法**：委派**成功**时，在工具返回的 `text` 末尾追加一段 `[记忆沉淀]` 提示，
