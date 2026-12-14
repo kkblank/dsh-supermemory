@@ -3280,8 +3280,25 @@ childId = randomUUID()
 参数 `{ persona, task, label?, sessionId? }`，`additionalProperties: false`。
 `sessionId` 续用已有专家会话（§V13.10）；省略即新起。
 
-注册门控（两道，都要）：`tools.register(def, { when })` + `execute` 内再判一次：
+注册门控（两道，都要）：**按 agent 过滤的可见性** + `execute` 内再判一次：
 `isSubagent(agent) !== true && isSupervisorAgent(agent) === true`。
+
+可见性由 `registerAdmitted()`（`lib/host/tools-expert.js`）承担：工具**只**登记进一个
+自有注册表，再由 `tools.include(owned)` 挂进宿主；该注册表只实现 `get` / `getAll`。
+宿主每次查询都会把**当前 scope（即 agent）**透传给被包含注册表
+（`ToolLayer.candidates(scope)` → `collectToolCandidates(..., scope)` → `source.getAll(scope)`；
+单名走 `findToolCandidate(..., scope)` → `source.get(name, scope)`），所以按 scope 现算
+`admitted()` 即可，注册期无需固化任何状态。`scope === undefined`（诊断视图）时全部可见，
+与宿主 `AgentToolRegistry` 语义一致。
+
+**不要退回 `tools.register(def, { when })`**：DSH 0.3.0 起 `ToolsService.register()`
+只接受一个参数，第二参数被**静默丢弃**且不报错，门控会整体失效而毫无痕迹。
+也不要 import `AgentToolRegistry` 类——违反 §0「运行时不 import 任何 @deepseek-ai 宿主包」。
+宿主缺 `include()` 时降级为「工具常驻可见」并留一条 warn，执行期判据仍然兜底。
+
+**绝不能同时 `tools.register(def)` 和 `tools.include(owned)`**：`include()` 只做新增，
+无法遮蔽同层里已直接登记的同名工具；两份并存时直接登记那份对所有 scope 都可见，
+过滤整体被绕过（真实宿主实测：子代理仍看得到 `delegate_expert`）。两者只能二选一。
 
 输出 schema 必须覆盖返回值的**每一个键**——宿主严格校验，漏一个整个调用判非法
 （本项目 `memory` 工具在 v8 踩过 `score` 漏声明）。
