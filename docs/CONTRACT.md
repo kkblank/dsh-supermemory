@@ -4542,3 +4542,76 @@ delegateModelByExpert:
 | 测试文件 | 守什么 |
 |---|---|
 | `test/workspace-projects.test.js` | 新版无 `path` 实体的 `mainDirectory` 解析与 bootstrap/digest 链路；旧 `path` 与新 `defaultEnvironmentId` 混合及单项抛错隔离；空列表仅放行活跃 `projectRoot`（含 `activeContext` 别名与读取抛错兜底）；非活跃请求与非空白名单未命中仍 400 `PROJECT_NOT_REGISTERED`；doc GET/PUT 与 digest 共用同一校验 |
+
+## V22 面板可视化专家模型配置（v22）
+
+本节扩展并覆盖 §V20 中「`delegateModel` / `delegateModelByExpert` 只从 cordis.patch.yml 读、不进 settings.json / 面板（`SETTINGS_KEYS` 不变）」与两层优先级的约定：V22 起这两个名字同时存在于 **cordis.patch.yml（config）** 与 **settings.json（面板持久化）** 两处，面板设置优先。工具入参 `{ persona, task, label?, sessionId? }`、`OUTPUT_SCHEMA`、注册门控与「不 import 任何 `@deepseek-ai/*` 宿主包」的红线完全不变。
+
+### V22.1 settings.json 存储、默认值与归一化
+
+- `DEFAULT_SETTINGS` 与 `SETTINGS_KEYS`（`lib/core/store-normalize.js` 中管 `settings.json` 白名单的常量，与 `lib/host/config.js` 的 cordis config 键集是两回事）新增两键（共 8 键）：
+  - `delegateModel`：默认 `{ provider: '', model: '', reasoningEffort: '' }`；非空串表示已设置对应维度。
+  - `delegateModelByExpert`：默认 `{}`；形状 `{ [expertSlug]: { provider: string, model: string, reasoningEffort: string } }`，key 保留中文 Unicode（去首尾空白，空 key 丢弃）。
+- 纯函数 `normalizeDelegateModel` / `normalizeDelegateModelByExpert` 供 `normalizeSettings`、`store.writeSettings` 与路由回包共用：
+  - 读盘归一化容忍老文件缺键与脏数据：非普通对象（`null`、数字、字符串、数组）回默认空；map 内非普通对象条目与三个字段全空的条目丢弃，字段非字符串回 `''`。
+  - `store.writeSettings(patch)` 在 store 层对两个新键只接受普通对象（非法类型忽略并保持原值），对 map **整表替换**而非逐专家深合并；与其它 settings 键一样走部分更新，未出现在 `patch` 里的键保持原值。
+- `lib/host/params.js` 的 `normalizeDigestSettings` 输出追加这两个键（默认同上）：因此 `GET bootstrap` 的 `data.digestSettings` 与 `PUT settings` 的 `data.digestSettings` 都会回带归一化后的两个键（面板初始化与保存回显共用它）。这是 `digestSettings` 内的新增字段；其它键与顶层信封 `{ ok, data }` 不变。
+
+### V22.2 四层优先级与生效时机
+
+仅作用于 `tools-expert.js` 的 **12b 新起专家会话**分支；**12a 续会话分支完全不变**（走 `sendMessage`，既不附加 `agentOptions`，也不读取模型 settings）。
+
+四层从高到低，每层都要求 `provider` 与 `model` 为 trim 后非空字符串才算命中（`reasoningEffort` trim 后非空才带上，空则不带该字段）：
+
+1. settings.json 的 `delegateModelByExpert[expertSlug]`（面板按专家设置，`expertSlug` 为解析后的专家 slug，与 `spec` 一致）；
+2. cordis config 的 `delegateModelByExpert[expertSlug]`（文件按专家设置，兼容 volatile `.get()`）；
+3. settings.json 的 `delegateModel`（面板全局默认）；
+4. cordis config 的 `delegateModel`（文件全局默认）；
+5. 四层都未命中 → 不设置 `spec.agentOptions`（继承主管会话模型）。
+
+- 某层残缺（例如只有 `provider` 或只有 `reasoningEffort`）视为未命中该层、继续向下找，不得跨层拼接字段。
+- settings 在每次工具调用走到 12b 时**现读**（`deps.settings.read()`，缺失回退 `deps.store.readSettings()`），不在注册时固化：面板保存成功后下一次委派立即读到新值，无需重载插件或重启会话。
+- settings 读取抛错（同步或 async）或返回非对象 → 静默告警并降级为空 settings，继续按 config 层查找，绝不因读设置失败导致委派崩溃。残缺字段的非命中告警保留每次工具注册只 `warn` 一次的不刷屏机制。
+
+### V22.3 HTTP 接口
+
+全部遵守既有 `guard` 信任栅栏与 `{ ok: true, data }` / `{ ok: false, error, code }` 信封。
+
+1. `GET api/dsh-supermemory/models`：
+   - 不带 query（或只带其中一个参数）→ 响应结构与原先完全一致：`data: { models, current }`。
+   - 当 `provider` 与 `model` **同时非空**（trim 后）→ 调用 `deps.resolveModelReasoning(provider, model)`（在 `lib/index.js` 经 `optional(ctx, 'llm')` 取宿主 `llm.resolveModelInfo`），返回 200：
+     ```json
+     { "ok": true, "data": { "provider": "deepseek", "model": "deepseek-chat", "efforts": [{ "id": "low", "name": "Low" }], "defaultEffort": "low" } }
+     ```
+     其中 `efforts` 只含 `{ id, name }`（`name` 缺失回 `id`、去重、过滤空 `id`）；`defaultEffort` 存在且非空才带上。模型无 `reasoning` 元数据、`llm` 或 `resolveModelInfo` 缺失、`deps.resolveModelReasoning` 缺失或抛错 → 一律 200 返回 `efforts: []`（`defaultEffort` 省略），绝不返回 500。
+2. `PUT api/dsh-supermemory/settings`：
+   - 支持可选 `delegateModel` 与 `delegateModelByExpert`，与既有设置键同为**部分更新**：未提交的其它设置键保持原值。
+   - `delegateModel` 接受普通对象（`provider`/`model`/`reasoningEffort` 若出现必须全为字符串，自动 trim；全空等价于清空）或 `null`（清空为默认 `{ provider:'', model:'', reasoningEffort:'' }`）。
+   - `delegateModelByExpert` 接受普通对象或 `null`（清空为 `{}`）：map 按整体替换写入；条目值为 `null` 或三个字段 trim 后全空时视为清除该专家而不写入；条目值为其它非普通对象（数字、字符串、数组等）或条目子字段非字符串时抛 400；slug key trim 后为空也报 400。
+   - 原子校验：路由先完成所有字段校验并构造完整 `patch`，任一字段非法直接 400 `BAD_INPUT` 且不调用存储层写入；不会在同一次请求里出现合法键落盘、非法键报错的半写状态。写入结果仍走既有 `writeDigestSettings` / store `writeSettings`。
+
+### V22.4 settings.json 与 cordis.patch.yml 的各自生效范围
+
+| 对比项 | 面板 `settings.json`（`delegateModel` / `delegateModelByExpert`） | `cordis.patch.yml`（config 同名字段） |
+|---|---|---|
+| 修改入口 | 记忆面板「专家人格」区下拉 + 「保存模型配置」，或直接写 settings.json | 编辑 `cordis.patch.yml`（link 安装推荐包内文件；profile patch 会整份替换 config） |
+| 生效时间 | `writeSettings` 成功后下一次新起委派立即生效（现读 `store.readSettings()`），无需重载插件 | 需重载插件 / Loader 重新加载配置后，`getConfig()` 才返回新值 |
+| 优先级 | 高（按专家第 1 层、全局第 3 层） | 低（按专家第 2 层、全局第 4 层），作为面板未命中时的文件预配兜底 |
+| 影响范围 | 仅新起专家会话（12b）；续会话不变 | 同左 |
+
+### V22.5 面板交互（`lib/client.js`）
+
+- 数据源：`models` 复用面板已有的 `GET models` 列表，`settings` 取 `bootstrap.digestSettings`（首次到达时灌入草稿一次）。新增文案进内嵌 `en`/`zh` 与 `locale/en.json`、`locale/zh.json` 四处词典，只用 `--dsw-alias-*` token，类名 `sm-` 前缀，无 JSX、只 `require('react')`。
+- 顶部「专家默认模型」行：模型下拉首项「跟随主管模型」（`value: ''`），思考强度下拉首项「模型默认」（`value: ''`）；未选模型时思考强度下拉禁用。
+- 每个非主管专家行在专长行下方单独一行小表单渲染「模型」下拉（首项「默认（跟随上方/文件配置）」）与「思考强度」下拉；主管行不渲染。
+- 思考档位按需懒加载：选中模型的路由变化时，对尚未请求过的 `provider::model` 调 `GET models?provider=..&model=..` 缓存 `efforts`。已保存模型不在当前 `models` 列表时补 `${provider} / ${model}（不可用）` 选项并保持选中；已保存 `reasoningEffort` 不在已加载档位列表中时补同名 `<option>`，保证加载失败或未加载时也不丢已配值。
+- 「保存模型配置」按钮独立于专长「保存」：只发一次 `PUT settings`，请求体**只含** `{ delegateModel, delegateModelByExpert }`（全空专家条目不提交）。用 state + 同步 ref 双重闸门防重复提交、在途禁用按钮；成功显示「模型配置已保存，将对新起的专家会话生效」（`panel.expertModelSaved`），失败保留草稿并显示带后端错误文本的提示。
+
+### V22.6 测试归属（v22）
+
+| 测试文件 | 守什么 |
+|---|---|
+| `test/expert-model-settings.test.js` | settings 新键持久化/归一化（中文 slug、脏数据降级、落盘重读）；`PUT settings` 写两键、部分更新、null 清空、非法类型 400 原子不写、信任栅栏；`GET models` 无 query 原结构不变、带 query 返回档位/无 reasoning 空数组/抛错降级 200 |
+| `test/delegate-tool.test.js` | V22 四层优先级逐层命中与残缺跳过、中文 slug、settings 抛错/非对象降级与 `store.readSettings` 回退、真实 store 保存后立即读取新值无需重装工具（以及 V20 既有守护） |
+| `test/delegate-continue.test.js` | 面板 settings 配了模型时续会话仍只 `sendMessage`、不起 `startActivation`、不读模型 settings |
+| `test/client-expert-models.test.js` | V22 词典四处同步；初始化回显、不可用模型与已保存档位兜底、非主管行下拉与档位查询联动；保存只提交两键、在途禁用防重复、成功/失败提示；专长保存与模型保存互不干扰 |

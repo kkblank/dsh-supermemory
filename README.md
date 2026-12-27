@@ -64,9 +64,11 @@ delegate_expert({
 （会话已建但这一轮没跑成时），所以失败后同样可以拿它续上，不用从头再来。
 细节见契约 §V13.10。
 
-专家用哪个模型不用主管在调用时选（工具入参不变），可由用户在 `cordis.patch.yml` 提前配置：
-`delegateModel` 设全局默认，`delegateModelByExpert` 按专家 slug 覆盖（优先级更高）。两者只对**新起**
-的专家会话生效；传 `sessionId` 续会话时沿用原会话模型。
+专家用哪个模型不用主管在调用时选（工具入参不变）。既可在记忆面板「专家人格」区直接可视化配置
+（推荐：下拉选模型与思考强度，保存即生效、无需重载插件，且**优先于 `cordis.patch.yml`**），也可在
+`cordis.patch.yml` 预配 `delegateModel`（全局默认）与 `delegateModelByExpert`（按专家 slug 覆盖）。
+四层优先级依次为：**面板按专家 > 文件按专家 > 面板全局默认 > 文件全局默认 > 继承主管模型**。
+它们只对**新起**的专家会话生效；传 `sessionId` 续会话时沿用原会话模型。
 
 > **写在哪里**：link 安装时直接编辑包内 `cordis.patch.yml`（仓库根那份）最省事，改完重载插件生效。
 > 若改在 profile 的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 按 `id: supermemory` 覆盖，注意 Loader
@@ -79,16 +81,17 @@ delegate_expert({
 |---|---|
 | 设为主管 | 全表最多一个；被删时自动按「default → 最早创建」接班 |
 | 编辑专长 | 一句话描述这个人设擅长什么，直接进专家目录；留空也能用（只显示名字） |
+| 专家模型配置 | 顶部设「专家默认模型」，非主管专家行可单独覆盖；模型下拉首项分别为「跟随主管模型」与「默认（跟随上方/文件配置）」，思考强度首项为「模型默认」。点「保存模型配置」立即对新起专家会话生效，不改动专长或其它面板设置 |
 | 最近委派 | 时间 / 专家 / 任务摘要 / 结果 / 耗时，最多 10 条，落在 `delegations.jsonl` |
 
-配置项（只从 `cordis.patch.yml` 读，不进面板）：
+配置项（除 `delegateModel` / `delegateModelByExpert` 另有面板入口外，其余只从 `cordis.patch.yml` 读、不进面板）：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `delegateEnabled` | `true` | 委派总开关；关掉后工具与专家目录一起消失 |
 | `delegateProvider` | `'spawn'` | 子 agent 后端名 |
-| `delegateModel` | `{}` | 新起专家会话的全局默认模型路由 `{ provider, model, reasoningEffort? }`，`provider` 与 `model` 均非空才生效 |
-| `delegateModelByExpert` | `{}` | 按专家 slug 覆盖模型路由（如 `'代码审查专家': { provider, model, reasoningEffort? }`），优先于 `delegateModel`；仅新会话生效 |
+| `delegateModel` | `{}` | 文件层新起专家会话全局默认路由 `{ provider, model, reasoningEffort? }`，`provider` 与 `model` 均非空才生效；低于面板全局与任何按专家配置 |
+| `delegateModelByExpert` | `{}` | 文件层按专家 slug 覆盖路由（如 `'代码审查专家': { provider, model, reasoningEffort? }`），高于文件 `delegateModel`、低于面板两层配置；仅新会话生效 |
 | `delegateTimeoutMs` | `900000` | 同步等待的超时预算（15 分钟） |
 | `delegateResultMaxBytes` | `16000` | 专家结论回传上限 |
 | `expertDirectoryMaxBytes` | `2048` | 专家目录注入预算 |
@@ -106,7 +109,7 @@ delegate_expert({
 | 适合什么活 | 需要专业判断的活 | 批量改文件、跑测试、搜资料这类机械活 |
 | 成本 | 高（绑人设 + 注入记忆） | 低 |
 | 看得见对话吗 | 看不见，只拿到任务描述 | 看不见，只拿到任务描述 |
-| 用哪个模型 | 默认继承主管，也可由用户在 `cordis.patch.yml` 提前配置 | 默认继承当前模型，由 `subagent` 工具参数/配置决定 |
+| 用哪个模型 | 默认继承主管，也可在面板「专家人格」区（推荐）或 `cordis.patch.yml` 预配 | 默认继承当前模型，由 `subagent` 工具参数/配置决定 |
 
 一句话记法：**要专业意见找专家，要人手干活开分身。**
 
@@ -175,7 +178,7 @@ $DSH_HOME/supermemory/
     soul.md                        # 人格设定
     user.md                        # 用户画像
     global-memory.md               # 跨项目长期记忆
-  settings.json                    # 面板设置：总开关 + 整理模型 + 召回筛选器（6 键）
+  settings.json                    # 面板设置：总开关 + 整理模型 + 召回筛选器 + 专家模型配置（8 键）
   projects.json                    # 仅记录 lastSeenAt，不作为项目列表来源
   runs.jsonl                       # 最近整理报告（最多保留 200 条）
 ```
