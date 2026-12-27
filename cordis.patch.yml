@@ -57,6 +57,24 @@
         delegateEnabled: true
         # 子 agent 后端名；dsh-base 注册的是 in-process spawn（零父对话上下文）。
         delegateProvider: spawn
+        # 新起专家会话的模型覆盖（默认空 = 不覆盖，沿用父会话模型，与旧行为完全一致）：
+        # 优先级：delegateModelByExpert[专家slug] > delegateModel > 父会话模型；
+        # 每层须 provider 与 model 同时非空才生效，reasoningEffort 可选（不填用所选模型默认强度）。
+        # key 用专家 slug（中文 slug 原样保留，不按显示名模糊匹配）。
+        # 只对**新起**的专家会话生效；传 sessionId 续会话时模型已在原会话固定，静默沿用原模型。
+        # 改后需重载插件使 cordis 配置更新生效；仅对新起的专家会话生效（§V20）。
+        delegateModel: {}
+        delegateModelByExpert: {}
+        # 配置示例（取消注释并把 {} 换成下方结构即可）：
+        # delegateModel:
+        #   provider: deepseek
+        #   model: deepseek-chat
+        #   reasoningEffort: high
+        # delegateModelByExpert:
+        #   '代码审查专家':
+        #     provider: deepseek
+        #     model: deepseek-reasoner
+        #     reasoningEffort: high
         # 同步等待模式下工具会阻塞到专家跑完，故声明 timeoutMs 交给宿主 timeout-policy 兜底。
         delegateTimeoutMs: 900000
         # 专家结论回传给主管的字节上限，超出截断并加一行提示。

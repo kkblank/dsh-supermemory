@@ -64,6 +64,15 @@ delegate_expert({
 （会话已建但这一轮没跑成时），所以失败后同样可以拿它续上，不用从头再来。
 细节见契约 §V13.10。
 
+专家用哪个模型不用主管在调用时选（工具入参不变），可由用户在 `cordis.patch.yml` 提前配置：
+`delegateModel` 设全局默认，`delegateModelByExpert` 按专家 slug 覆盖（优先级更高）。两者只对**新起**
+的专家会话生效；传 `sessionId` 续会话时沿用原会话模型。
+
+> **写在哪里**：link 安装时直接编辑包内 `cordis.patch.yml`（仓库根那份）最省事，改完重载插件生效。
+> 若改在 profile 的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 按 `id: supermemory` 覆盖，注意 Loader
+> 对 `config` 是**整份替换、不做深合并**——只写 `delegateModel` 会把包内 patch 的其余显式配置（如
+> `digestMaxOutputTokens: 8000`）冲回 schema 默认值，必须把原有 config 字段一并写上。
+
 维护方式（Web 面板「记忆」→「专家人格」区）：
 
 | 动作 | 说明 |
@@ -78,6 +87,8 @@ delegate_expert({
 |---|---|---|
 | `delegateEnabled` | `true` | 委派总开关；关掉后工具与专家目录一起消失 |
 | `delegateProvider` | `'spawn'` | 子 agent 后端名 |
+| `delegateModel` | `{}` | 新起专家会话的全局默认模型路由 `{ provider, model, reasoningEffort? }`，`provider` 与 `model` 均非空才生效 |
+| `delegateModelByExpert` | `{}` | 按专家 slug 覆盖模型路由（如 `'代码审查专家': { provider, model, reasoningEffort? }`），优先于 `delegateModel`；仅新会话生效 |
 | `delegateTimeoutMs` | `900000` | 同步等待的超时预算（15 分钟） |
 | `delegateResultMaxBytes` | `16000` | 专家结论回传上限 |
 | `expertDirectoryMaxBytes` | `2048` | 专家目录注入预算 |
@@ -95,6 +106,7 @@ delegate_expert({
 | 适合什么活 | 需要专业判断的活 | 批量改文件、跑测试、搜资料这类机械活 |
 | 成本 | 高（绑人设 + 注入记忆） | 低 |
 | 看得见对话吗 | 看不见，只拿到任务描述 | 看不见，只拿到任务描述 |
+| 用哪个模型 | 默认继承主管，也可由用户在 `cordis.patch.yml` 提前配置 | 默认继承当前模型，由 `subagent` 工具参数/配置决定 |
 
 一句话记法：**要专业意见找专家，要人手干活开分身。**
 
@@ -181,7 +193,7 @@ $DSH_HOME/supermemory/
 - `slug`：人设名里保留 Unicode 字母数字（含中文），其它字符折叠为 `-`，
   上限 48 字符；空/全非法回退 `default`。所以「工作助手」会得到
   `personas/工作助手/`。
-- **项目列表自动同步宿主工作区**（`workspaceRegistry`），不需要手动添加；
+- **项目列表自动同步宿主工作区**（`workspaceRegistry`；兼容旧实体 `path` 与新实体 `defaultEnvironmentId` 经 `environments.mainDirectory` 解析主目录），不需要手动添加；
   有几个工作区项目就有几份项目记忆。
 - 项目根：从会话 cwd 向上找 `.git`，找不到则用 cwd 本身。
 

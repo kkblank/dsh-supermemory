@@ -3333,6 +3333,8 @@ childId = randomUUID()
 |---|---|---|
 | `delegateEnabled` | `true` | 委派总开关 |
 | `delegateProvider` | `'spawn'` | 子 agent 后端名 |
+| `delegateModel` | `{ provider:'', model:'', reasoningEffort:'' }` | 新起专家会话的全局默认模型路由（§V20） |
+| `delegateModelByExpert` | `{}` | 按专家 slug 覆盖模型路由，优先于 `delegateModel`（§V20） |
 | `delegateTimeoutMs` | `900000` | 工具超时预算 |
 | `delegateResultMaxBytes` | `16000` | 结论返回上限 |
 | `expertDirectoryMaxBytes` | `2048` | 专家目录注入预算 |
@@ -3682,7 +3684,7 @@ fork 出来的子代理却能读到主管的整段对话。所以本插件不要
 
 ### V13.8 明确不做
 
-专家模型覆盖、专家工具白名单、人格委派链（专家不能再 `delegate_expert`；开普通分身不受限，
+专家工具白名单、人格委派链（专家不能再 `delegate_expert`；开普通分身不受限，
 见 §V13.11）、DSH agent preset 改动、
 会话内委派卡片、专家记忆独立存储（项目记忆按项目根走，不按人设）、
 会话自动复用与自动过期（§V13.10：由主管显式传 `sessionId` 覆盖）。
@@ -4421,3 +4423,122 @@ for (const key of SETTINGS_KEYS) file[key] = next[key]
 | 测试文件 | 守什么 |
 |---|---|
 | `test/client-tier.test.js` | v19 词典 13 键四处齐备；控件组三件同排且下拉无「跟随当前会话」；耗时三态（无数据不伪造 0 / 超 2000ms 标黄 / 降级标黄带 reason）；关闭态下拉禁用；旧服务端缺键按开启；PUT 请求体形状与失败回滚；不在列表里的当前模型补只读项；设置页三行真值与缺键落「无」；配置示例 5 个 `recallFilter*` 与 `DEFAULTS` 逐值一致 |
+
+---
+
+## V20 专家子会话模型路由预配置（v20）
+
+本节优先于 §V13.5、§V13.7 及 §V13.8 的旧表述，冲突处以本节为准。
+
+### V20.1 主人格工具入参完全不变
+
+`delegate_expert` 的参数 schema 仍是 `{ persona, task, label?, sessionId? }`，`additionalProperties: false`，
+**不新增** `model` / `provider` / `reasoningEffort` 入参；`OUTPUT_SCHEMA` 与返回值字段也不变。
+主人格不需要、也不能在调用时临时选模型；模型路由只由用户在 `cordis.patch.yml` 预先指定，
+由 `lib/host/tools-expert.js` 在底层 `startActivation` 的 `spec.agentOptions` 上落地。
+
+### V20.2 两个新配置键
+
+两键都在 `lib/host/config.js` 声明为顶层 `.volatile()` 对象，只从 `cordis.patch.yml` 读，
+不进 `settings.json` / 面板（`SETTINGS_KEYS` 不变）。`delegateModel` 子字段默认 `''`；
+`delegateModelByExpert` 默认 `{}`，其 value 结构同为 `{ provider, model, reasoningEffort? }`（字符串字段默认 `''`）。
+运行时经 `deps.getConfig()`（即 `resolveConfig(config)`）在**每次工具调用内**重读最新值，不在注册时固化。
+
+```yaml
+# cordis.patch.yml 中 supermemory 插件的 config 段：
+delegateModel:
+  provider: deepseek
+  model: deepseek-chat
+  reasoningEffort: high        # 可选；空串或省略则不带该字段
+delegateModelByExpert:
+  '代码审查专家':               # key = 解析后的专家 slug（中文 slug 原样保留）
+    provider: deepseek
+    model: deepseek-reasoner
+    reasoningEffort: high
+```
+
+包内默认 `cordis.patch.yml` 显式写 `delegateModel: {}`、`delegateModelByExpert: {}`，默认不启用任何覆盖。
+注意 schemastery 会把省略的子字段物化成默认 `''`，因此**生效判定只能看字段值非空，不能看对象是否存在**。
+修改 `cordis.patch.yml` 后需重载插件使新配置进入运行中的 cordis 实例；生效范围仅限之后新起的专家会话。
+
+**Loader 覆盖层陷阱**：DSH Loader 的按 id patch 对 `config` 是**整份替换（wholesale replace），不深合并**。
+因此推荐直接编辑包内 `cordis.patch.yml` 的 `delegateModel` / `delegateModelByExpert`；若在 profile 的
+`cordis.patch.yml` 加 `- id: supermemory` 只写这两个键，会把包内 patch 里非 schema 默认值的显式配置
+（`injectMaxBytes: 24000`、`digestMaxInputBytes: 24000`、`digestMaxOutputTokens: 8000`、
+`digestConsolidateMaxOutputTokens: 60000`）冲回 schema 默认值，必须重述整份 config。
+
+### V20.3 路由优先级与空值语义
+
+只在**新起专家会话**（不传 `sessionId` 或传空串，走 `subagents.startActivation`）分支解析：
+
+1. 先查 `delegateModelByExpert[expertSlug]`（`expertSlug` 即 `spec` 使用的同一个已解析专家 slug，exact 匹配、
+   区分 Unicode 原样；用 `Object.hasOwn` 防原型键误命中，不用 `name` 模糊匹配）。若该项 `provider` 与 `model`
+   均为非空字符串（去首尾空白后）则采用。
+2. 否则查 `delegateModel`，同样要求 `provider` 与 `model` 均非空字符串才采用。
+3. 两者都不满足 → **不设置 `spec.agentOptions`**，保持现状继承父会话模型（`undefined` 属性不出现在 `spec` 上）。
+
+采用时构造：
+`agentOptions = { provider, model, ...(reasoningEffort 非空字符串 ? { reasoningEffort } : {}) }`。
+宿主 `resolveChildAgentOptions` 在切换 provider/model 而未显式给 `reasoningEffort` 时会清掉继承的推理强度，
+改用新模型默认强度。若某一层只配了 `reasoningEffort`（或 provider/model 只填了一个）而另一层有效，
+跳过残缺层、采用下一层；若因此完全没采用任何配置但用户写了非空字段，只 `warn` 一次友好提示，不抛错。
+
+### V20.4 仅新会话生效；续会话沿用原模型
+
+传 `sessionId` 续会话走 `subagents.sendMessage`，**不支持换模型**：模型在会话创建时已固定在原会话上，
+`sendMessage` 只投递消息。续会话路径不解析也不附加 `agentOptions`——不报错、不改投递参数，
+静默沿用原会话模型（用户已确认接受）。
+
+### V20.5 绕过 `tool-subagent` 白名单的设计与边界
+
+本功能不走 `tool-subagent` 的 `modelSelection` 参数与 `subagentModelSelection`（`/model-selection-settings`
+的 `allowedModels`）白名单校验，这是有意设计：该白名单是在 `tool-subagent` 工具层
+（`dsh-tool-subagent/src/model-selection.ts`）调用 `startActivation` **之前**校验的；本插件直接调用底层
+`ctx.subagents.startActivation(spec)` 传 `agentOptions`，因此不受 `MODEL_ROUTE_NOT_ALLOWED` 限制。
+
+边界仍需明确：
+
+- `spec.provider` 仍取 `delegateProvider`（默认 `'spawn'`），该后端必须声明 `capabilities.agentOptions === true`，
+  否则宿主 `assertCapabilities` 抛 `UNSUPPORTED_CAPABILITY`（本机 DSH `0.4.0-rc.1` 的
+  `@deepseek-ai/dsh-subagent-spawn-in-process` 已核实声明 `agentOptions: true`）。
+- 绕过的只是 `tool-subagent` 的路由白名单；宿主 subagent manager 在 `agentOptions` 非空时仍会调用
+  `llm.resolveCallConfig` 校验模型路由可用性。模型不存在、provider 不可用等启动失败由既有异常分支
+  回滚人设绑定并返回 `DELEGATE_FAILED`，不会抛到宿主。
+- 插件代码本身不 import 任何 `@deepseek-ai/*` 宿主包（`config.js` 的 schemastery 除外）。
+
+### V20.6 测试归属（v20）
+
+| 测试文件 | 守什么 |
+|---|---|
+| `test/delegate-tool.test.js` | 入参键集合不含模型字段；`Config` 默认值与 volatile 解析；默认两键空 → 无 `agentOptions`；全局生效（带/不带 `reasoningEffort`）；按 `expertSlug` 优先命中、中文 slug、按名称调用解析 slug、未命中回退全局；残缺层跳过与单次 warn；每次调用重读 config |
+| `test/delegate-continue.test.js` | 配置全局与按专家模型后，续会话仍正常 `sendMessage`、不报错、不触发 `startActivation`、投递参数不变 |
+| `test/paths-document.test.js` / `test/config-consolidate.test.js` | 两键默认值、键集合与 `SETTINGS_KEYS` 不扩大 |
+
+---
+
+## V21 工作区实体结构升级兼容与白名单空列表兜底（v21）
+
+本节优先于 §V2.4、§5.5 及前文关于「`projectRoot` 必须命中非空工作区白名单，空列表一律拒绝」的表述；冲突处以本节为准。
+
+### V21.1 新版 `WorkspaceEntity` 路径解析
+
+`listWorkspaceProjects(ctx, activeContext)` 仍只通过 `optional(ctx, 'workspaceRegistry')`（即 `ctx.get('workspaceRegistry')`）获取服务，不 import 任何 `@deepseek-ai/*` 宿主包。逐项解析规则：
+
+1. `workspace.path` 为非空字符串时优先采用（兼容旧实体）。
+2. 否则当 `workspace.defaultEnvironmentId` 为非空字符串，且 `registry.environments?.mainDirectory` 为函数时，同步调用 `registry.environments.mainDirectory(workspace.defaultEnvironmentId)` 获取主目录路径（新版实体无 `.path`）。
+3. 单项路径解析或 `mainDirectory` 调用抛错时只 `logger.warn` 并跳过该项，不影响其余工作区；函数整体绝不抛错。解析结果为空或非字符串同样跳过该项。
+4. `name` 仍取非空 `workspace.title`，否则取 `projectDisplayName(path)`；返回元素形状为 `{ path, name, id: workspace?.id }`。`registry.list` 缺失或抛错时的既有降级（无 registry 返回当前活跃项目、list 抛错返回 `[]`）不变。
+
+### V21.2 白名单空列表兜底与覆盖范围
+
+`routes.js` 的闭包 `checkRegisteredProjectRoot(projectRoot)` 由 **doc GET、doc PUT 与 POST digest 共用**（digest 经参数传入 `createDigestHandlers`）：
+
+- 既有降级铁律不变：`deps.listProjects` 缺失、返回非数组或调用抛错 → `{ ok: true, degraded: true }`。
+- 新增：`listProjects` 返回空数组 `[]` 时，读取 `deps?.readActiveContext ?? deps?.activeContext` 的 `projectRoot`（读取抛错按无活跃项目处理）；若其为非空字符串且与请求的规范化 `projectRoot` 匹配（按 `projectRootRegistered` 口径），返回 `{ ok: true, degraded: true }` 放行。每次 `installRoutes` 生命周期内该告警只打一次，不刷屏。
+- 请求的不是当前活跃项目，或白名单非空但仍不含该项目时，一律仍返回 400 `PROJECT_NOT_REGISTERED`，防越权安全模型不变。
+
+### V21.3 测试归属（v21）
+
+| 测试文件 | 守什么 |
+|---|---|
+| `test/workspace-projects.test.js` | 新版无 `path` 实体的 `mainDirectory` 解析与 bootstrap/digest 链路；旧 `path` 与新 `defaultEnvironmentId` 混合及单项抛错隔离；空列表仅放行活跃 `projectRoot`（含 `activeContext` 别名与读取抛错兜底）；非活跃请求与非空白名单未命中仍 400 `PROJECT_NOT_REGISTERED`；doc GET/PUT 与 digest 共用同一校验 |
